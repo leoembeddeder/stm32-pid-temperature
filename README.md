@@ -919,7 +919,9 @@ The following controls work with the preset ranges and the [custom temperature r
 | Fit | Show the full range. Some labels are hidden to avoid overlap, but all 5 °C lines remain |
 | Go to data | Return to the latest plotted temperature with at least 100% zoom |
 
-The plot centers on the first sample at startup. Later samples preserve the current view so you can inspect another part of the graph.
+The plot centers on the first sample at startup. Later samples preserve the current view so you can inspect another part of the graph. A red ▲ or ▼ hint shows the latest temperature or setpoint when it is above or below the visible area.
+
+The PID output axis and trace stay fixed while the temperature axis scrolls or zooms.
 
 The graph displays:
 

@@ -148,6 +148,7 @@ class TemperaturePlot:
         self.row_height = self.DETAIL
         self.size = None
         self.x_limits = self.pid_limits = None
+        self.view_top = 0
         self.traces = [[], [], []]
         self.pending = None
         self.data = ((), (), (), ())
@@ -180,7 +181,7 @@ class TemperaturePlot:
         self.frame = tk.Canvas(parent, bg="white", highlightthickness=0, borderwidth=0)
         self.scrollbar = ttk.Scrollbar(parent, orient=tk.VERTICAL, command=self.scroll)
         self.scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        self.frame.configure(yscrollcommand=self.scrollbar.set)
+        self.frame.configure(yscrollcommand=self.on_view_changed)
         self.frame.pack(fill=tk.BOTH, expand=True)
         self.frame.bind("<Configure>", self.request_draw)
         for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
@@ -287,6 +288,43 @@ class TemperaturePlot:
     def scroll(self, *args):
         self.focus_first_sample = False
         self.frame.yview(*args)
+        self.pin_overlay()
+
+    def on_view_changed(self, first, last):
+        self.scrollbar.set(first, last)
+        self.pin_overlay()
+
+    def pin_overlay(self):
+        """Keep the PWM axis, its trace and the hints fixed while temperature scrolls."""
+        if self.size is None:
+            return
+        top = self.frame.canvasy(0)
+        if top != self.view_top:
+            self.frame.move("pinned", 0, top - self.view_top)
+            self.view_top = top
+        self.update_hints()
+
+    def update_hints(self):
+        """Point to current values that the visible part of the scale does not show."""
+        self.frame.delete("hint")
+        viewport, scale = self.size[1], self.size[2]
+        low, high = self.temperature_at(viewport), self.temperature_at(0)
+        above, below = [], []
+        for name, series in zip(("Temperature", "Set Point"), self.data[1:3]):
+            if not series or not math.isfinite(series[-1]):
+                continue
+            value = series[-1]
+            outside = not scale.minimum <= value * 1000 <= scale.maximum
+            if outside or not low <= value <= high:
+                note = " (outside range)" if outside else ""
+                target = above if value > (low + high) / 2 else below
+                target.append(f"{name} {value:.2f} °C{note}")
+        for hints, arrow, y, anchor in ((above, "▲", self.TOP + 4, "n"),
+                                        (below, "▼", viewport - self.BOTTOM - 4, "s")):
+            if hints:
+                self.frame.create_text(self.left + self.width / 2, self.view_top + y, anchor=anchor,
+                                       text=f"{arrow} " + "   ".join(hints), fill="#b3261e",
+                                       font=("Segoe UI", -13, "bold"), tags=("pinned", "hint"))
 
     def on_wheel(self, event):
         if event.num in (4, 5):
@@ -308,6 +346,7 @@ class TemperaturePlot:
     def drag(self, event):
         self.focus_first_sample = False
         self.frame.scan_dragto(0, event.y, gain=1)
+        self.pin_overlay()
 
     def set_data(self, samples, temperature, setpoint, output):
         # Hold references to the bounded history buffers, not copies of them.
@@ -335,6 +374,8 @@ class TemperaturePlot:
         self.height = max(viewport - self.TOP - self.BOTTOM, round(self.scale.intervals * self.row_height))
         h = self.height + self.TOP + self.BOTTOM
         self.frame.configure(scrollregion=(0, 0, w, h))
+        self.view_top = self.frame.canvasy(0)
+        self.pwm_height = viewport - self.TOP - self.BOTTOM
         self.minus.configure(state="disabled" if h == viewport else "normal")
         at_max = self.row_height >= self.zoom_levels()[-1]
         self.plus.configure(state="disabled" if at_max else "normal")
@@ -354,11 +395,12 @@ class TemperaturePlot:
             self.frame.create_rectangle(self.left, y1, self.left + self.width + 2, y2, fill="white",
                                         outline="", tags="margin")
         center = self.left + self.width / 2
-        middle = self.top + self.height / 2
+        middle = self.view_top + viewport / 2
         self.header.create_text(center, 16, text="PID Temperature Response", font=("Segoe UI", -16, "bold"))
         self.footer.create_text(center, 28, text="Sample", font=("Segoe UI", -13))
-        text(16, middle, text="Temperature / Set Point (°C)", angle=90, font=("Segoe UI", -13))
-        text(w - 16, middle, text="PID Output / PWM (%)", angle=90, font=("Segoe UI", -13))
+        text(16, middle, text="Temperature / Set Point (°C)", angle=90, font=("Segoe UI", -13),
+             tags="pinned")
+        text(w - 16, middle, text="PID Output / PWM (%)", angle=90, font=("Segoe UI", -13), tags="pinned")
         for i, (name, color) in enumerate(self.SERIES):
             x = center - 219 + 150 * i
             self.header.create_line(x, 39, x + 22, 39, fill=color, width=2)
@@ -396,17 +438,19 @@ class TemperaturePlot:
         if self.pid_limits != (low, high):
             self.pid_limits = (low, high)
             self.frame.delete("pwm")
-            count = max(5, self.height // 110)
+            count = max(5, self.pwm_height // 110)
             for i in range(count + 1):
-                y = self.top + self.height * (1 - i / count)
+                y = self.view_top + self.TOP + self.pwm_height * (1 - i / count)
                 value = low + (high - low) * i / count
                 label = f"{value:.2f}".rstrip("0").rstrip(".")
                 self.frame.create_text(self.left + self.width + 8, y, text=label, anchor="w",
-                                       font=("Segoe UI", -11), tags="pwm")
+                                       font=("Segoe UI", -11), tags=("pinned", "pwm"))
 
     def draw_trace(self, index, xs, values, limits):
         low, high = limits
-        scale = self.height / (high - low)
+        pinned = index == 2
+        top, height = (self.view_top + self.TOP, self.pwm_height) if pinned else (self.top, self.height)
+        scale = height / (high - low)
         color = self.SERIES[index][1]
         items = self.traces[index]
         used = 0
@@ -420,7 +464,8 @@ class TemperaturePlot:
             if len(points) == 2:
                 points.extend((points[0] + 0.5, points[1]))
             if used == len(items):
-                items.append(self.frame.create_line(*points, fill=color, width=2, capstyle="round"))
+                items.append(self.frame.create_line(*points, fill=color, width=2, capstyle="round",
+                                                    tags="pinned" if pinned else ""))
                 self.frame.tag_lower(items[-1], "margin")
             else:
                 self.frame.coords(items[used], *points)
@@ -441,14 +486,14 @@ class TemperaturePlot:
                 if (pv < low <= value) or (pv > high >= value):
                     edge = low if pv < low else high
                     cross = px + (x - px) * ((edge - pv) / (value - pv))
-                    points.extend((cross, self.top + (high - edge) * scale))
+                    points.extend((cross, top + (high - edge) * scale))
                 if (pv >= low > value) or (pv <= high < value):
                     edge = low if value < low else high
                     cross = px + (x - px) * ((edge - pv) / (value - pv))
-                    points.extend((cross, self.top + (high - edge) * scale))
+                    points.extend((cross, top + (high - edge) * scale))
                     finish_segment()
             if inside:
-                points.extend((x, self.top + (high - value) * scale))
+                points.extend((x, top + (high - value) * scale))
             previous = (x, value)
         finish_segment()
         for item in items[used:]:
@@ -469,6 +514,7 @@ class TemperaturePlot:
             offset = self.top + fraction * self.height - (h / 2 if pointer is None else pointer)
             self.frame.yview_moveto(offset / (self.top + self.height + self.BOTTOM))
             self.anchor = None
+        self.pin_overlay()
         samples, temperature, setpoint, output = self.data
         self.update_axes(samples, output)
         first, last = self.x_limits
@@ -1790,6 +1836,9 @@ class PIDTemperatureControllerGUI:
         }
 
     def apply_pid_config_to_gui(self, config):
+        if not isinstance(config, dict):
+            raise ValueError("Saved PID config must be a JSON object.")
+
         required_keys = ("kp", "ki", "kd", "setpoint", "mode")
 
         for key in required_keys:
@@ -1801,6 +1850,9 @@ class PIDTemperatureControllerGUI:
         kd = float(config["kd"])
         setpoint = float(config["setpoint"])
         mode = str(config["mode"]).strip().upper()
+
+        if not all(map(math.isfinite, (kp, ki, kd, setpoint))):
+            raise ValueError("Saved PID values must be finite numbers.")
 
         if mode not in ("COOLING", "HEATING"):
             raise ValueError("Saved mode must be COOLING or HEATING.")
@@ -1909,7 +1961,7 @@ class PIDTemperatureControllerGUI:
         try:
             config = json.loads(self.local_pid_config_path.read_text(encoding="utf-8"))
             self.apply_pid_config_to_gui(config)
-        except (OSError, json.JSONDecodeError, ValueError) as exc:
+        except (OSError, TypeError, ValueError, OverflowError) as exc:
             messagebox.showerror("Load Error", str(exc))
             self.saved_pid_status_var.set("GUI LOAD FAILED")
             return False
@@ -2264,11 +2316,15 @@ class PIDTemperatureControllerGUI:
 
     def get_float_from_entry(self, entry, name):
         try:
-            return float(entry.get())
+            value = float(entry.get())
+            if math.isfinite(value):
+                return value
 
         except ValueError:
-            messagebox.showerror("Invalid Value", f"{name} must be a number.")
-            return None
+            pass
+
+        messagebox.showerror("Invalid Value", f"{name} must be a finite number.")
+        return None
 
     def start_pid(self):
         if not self.send_all_parameters():
