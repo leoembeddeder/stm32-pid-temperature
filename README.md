@@ -306,6 +306,12 @@ Use `BME280_I2C_ADDR_GND` if SDO is connected to GND. Use `BME280_I2C_ADDR_VDDIO
 
 ## SSD1306 OLED Wiring
 
+The OLED is optional. At 100 kHz the driver uses a 30 ms I2C write timeout
+and stops sending the frame after the first transfer error. If the sensor
+is still readable, control and UART telemetry continue and the firmware
+retries OLED initialization after 5 seconds. A fault affecting the entire
+I2C bus can also prevent BME280 measurements.
+
 | OLED Pin | STM32 Connection |
 |---|---|
 | VCC | 3.3V |
@@ -579,6 +585,9 @@ LOAD_PID_FLASH
 ---
 
 ## UART Telemetry Format
+
+Both Debug and Release builds use newlib-nano with `-u _printf_float`.
+Keep this linker option enabled in STM32CubeIDE so `%f` fields are not empty.
 
 The STM32 sends normal telemetry data to the Python GUI in this format:
 
